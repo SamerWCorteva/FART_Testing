@@ -303,6 +303,16 @@ body.locked { overflow:hidden; }
 .trttable tr.utc td { background:var(--utc-bg); }
 .trttable tbody tr:last-child td { border-bottom:0; }
 .trttable .appl { display:inline-block; min-width:1.5rem; padding:.05rem .35rem; margin:1px 2px; border-radius:6px; background:var(--accent-soft); color:var(--accent); font-weight:800; font-size:.8rem; }
+.trtbtns { display:flex; gap:6px; }
+.trtbtns button { min-height:32px; padding:.15rem .8rem; }
+.trtcancel { border-color:transparent; background:transparent; color:var(--muted); }
+.trt-editing { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.trtin { min-height:36px; padding:.3rem .55rem; font-size:.92rem; width:100%; min-width:120px; }
+.apptogs { display:inline-flex; gap:4px; flex-wrap:nowrap; }
+.apptog { min-width:30px; min-height:32px; padding:0 .3rem; border-radius:8px; font-weight:800; font-size:.85rem; border:1.5px solid var(--accent); background:transparent; color:var(--accent); transition:background .12s, color .12s; }
+.apptog.on { background:var(--accent); color:var(--accent-ink); }
+.apptog:not(.on), .apptog:not(.on):hover, .apptog:not(.on):focus { background:transparent; color:var(--accent); }
+.apptog:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .trtedit { opacity:.6; padding:.15rem .6rem; min-height:30px; font-size:.82rem; border-color:transparent; background:transparent; color:var(--accent); }
 .trtedit:hover, .trtedit:focus-visible { opacity:1; border-color:var(--line); }
 .beta { display:inline-block; vertical-align:middle; font-size:.62rem; font-weight:800; letter-spacing:.08em; line-height:1; padding:.25rem .45rem; border-radius:6px; background:#ffd400; color:#1a1a1a; }
@@ -474,7 +484,7 @@ button, a, .chip, label, input[type=checkbox], select, summary { touch-action:ma
 </div>
 <script>
 'use strict';
-const APP_VERSION = 47;
+const APP_VERSION = 48;
 // keep APP_VERSION in step with VERSION in sw.js
 const cap = s => { s = String(s ?? ''); return s.charAt(0).toUpperCase() + s.slice(1); }; // first letter capital, used for titles and headers
 /* ---------- storage ---------- */
@@ -847,25 +857,44 @@ function timingSummary(t, iso, a) { // the timings of a date across treatments: 
   const all = [...g.values()].flat().length === ks.length;
   return g.size === 1 && all ? [...g.keys()][0] : [...g.entries()].sort((x, y) => parseInt(x[0], 10) - parseInt(y[0], 10)).map(([tm, k]) => `${tm} (T${k.join(', T')})`).join(' · ');
 }
-function trtTableHtml(t) { // the treatments as a table: number, name, applications; a quiet Edit button to type the names
-  const L = appLetters(t);
-  return `<section class="card" id="trt-card"><div class="arow"><h2 style="margin:0">Treatments</h2><button type="button" class="small trtedit" id="trt-edit">✎ Edit</button></div>
+function trtTableHtml(t, ed) { // the treatments as a table; with ed (an edit copy) the names are typed in place and applications toggled
+  const L = appLetters(t), name = k => ed ? ed.names[k - 1] || '' : trtName(t, k), apps = k => ed ? ed.apps[k - 1] || [] : trtApps(t, k);
+  const head = ed ? '<span class="trtbtns"><button type="button" class="small trtcancel" data-te="cancel">Cancel</button><button type="button" class="small primary" data-te="done">Done</button></span>'
+    : '<button type="button" class="small trtedit" data-te="edit">✎ Edit</button>';
+  return `<section class="card ${ed ? 'trt-editing' : ''}" id="trt-card"><div class="arow"><h2 style="margin:0">Treatments</h2>${head}</div>
+    ${ed ? `<p class="small muted" style="margin:6px 0 0">Type the names${L.length ? ' and tap the letters to choose the applications each treatment gets' : ''}. Nothing is saved until you tap Done.</p>` : ''}
     <div class="scroll" style="margin-top:10px"><table class="trttable"><thead><tr><th>Trt</th><th class="l">Treatment</th>${L.length ? '<th>Applications</th>' : ''}</tr></thead><tbody>
-      ${range(t.trts).map(k => `<tr class="${isUtc(t, k) ? 'utc' : ''}"><td><b>${k}</b></td><td class="l">${trtName(t, k) ? esc(trtName(t, k)) : '<span class="muted">—</span>'}${isUtc(t, k) ? ' <span class="pill" style="font-size:.7rem">UTC</span>' : ''}</td>${L.length ? `<td>${isUtc(t, k) ? '<span class="muted">–</span>' : trtApps(t, k).length ? trtApps(t, k).map(l => `<span class="appl">${l}</span>`).join('') : '<span class="muted small">None</span>'}</td>` : ''}</tr>`).join('')}
+      ${range(t.trts).map(k => { const utc = isUtc(t, k);
+        const nm = ed ? `<input class="trtin" data-tn="${k}" value="${esc(name(k))}" placeholder="${utc ? 'Untreated' : 'Name'}" autocomplete="off" enterkeyhint="next" aria-label="Name of treatment ${k}">` : (name(k) ? esc(name(k)) : '<span class="muted">—</span>');
+        const ap = utc ? '<span class="muted">–</span>' : ed ? `<span class="apptogs">${L.map(l => `<button type="button" class="apptog ${apps(k).includes(l) ? 'on' : ''}" data-ta="${k}" data-l="${l}" aria-pressed="${apps(k).includes(l)}" aria-label="Treatment ${k} gets application ${l}">${l}</button>`).join('')}</span>`
+          : apps(k).length ? apps(k).map(l => `<span class="appl">${l}</span>`).join('') : '<span class="muted small">None</span>';
+        return `<tr class="${utc ? 'utc' : ''}"><td><b>${k}</b></td><td class="l">${nm}${utc && !ed ? ' <span class="pill" style="font-size:.7rem">UTC</span>' : ''}</td>${L.length ? `<td>${ap}</td>` : ''}</tr>`; }).join('')}
     </tbody></table></div></section>`;
 }
-function editTrtNames(t) {
-  const ov = document.createElement('div'); ov.className = 'modal cmt-ov';
-  ov.innerHTML = `<div class="sheet cmt" role="dialog" aria-label="Treatment names"><h3 style="margin:0 0 8px">Treatment Names</h3>
-    <div style="max-height:60vh;overflow-y:auto">${range(t.trts).map(k => `<label class="field" style="margin:0 0 8px"><span>Trt ${k}${isUtc(t, k) ? ' <span class="muted" style="font-weight:400">(untreated)</span>' : ''}</span><input data-tn="${k}" value="${esc(trtName(t, k))}" placeholder="Name (optional)" autocomplete="off"></label>`).join('')}</div>
-    <div class="cal-foot"><button type="button" class="small" data-x="1">Cancel</button><button type="button" class="primary" data-ok="1">Save</button></div></div>`;
-  document.body.appendChild(ov);
-  ov.onclick = e => {
-    if (e.target === ov) return ov.remove();
-    const b = e.target.closest && e.target.closest('button'); if (!b) return;
-    if (b.dataset.x) return ov.remove();
-    if (b.dataset.ok) { const n = range(t.trts).map(k => ov.querySelector(`[data-tn="${k}"]`).value.trim()); t.trtNames = n; t.updated = Date.now(); save(); ov.remove(); toast('Treatment names saved'); viewTrial(t); }
+function wireTrtCard(t) { // switches the Treatments card between viewing and editing in place
+  let ed = null;
+  const draw = () => {
+    const old = document.getElementById('trt-card'); if (!old) return;
+    old.outerHTML = trtTableHtml(t, ed);
+    const card = document.getElementById('trt-card');
+    card.onclick = e => {
+      const b = e.target.closest && e.target.closest('button'); if (!b) return;
+      if (b.dataset.te === 'edit') { ed = { names: range(t.trts).map(k => trtName(t, k)), apps: range(t.trts).map(k => trtApps(t, k).slice()) }; draw(); const f = document.querySelector('#trt-card .trtin'); if (f) f.focus({ preventScroll: true }); }
+      else if (b.dataset.te === 'cancel') { ed = null; draw(); }
+      else if (b.dataset.te === 'done') {
+        t.trtNames = ed.names.map(n => n.trim());
+        t.trtApps = range(t.trts).map(k => isUtc(t, k) ? [] : appLetters(t).filter(l => ed.apps[k - 1].includes(l)));
+        t.updated = Date.now(); save(); ed = null; toast('Treatments saved');
+        const y = window.scrollY; viewTrial(t); window.scrollTo(0, y); // the layout, timings and exports follow the new applications
+      }
+      else if (b.dataset.ta) { const i = +b.dataset.ta - 1, l = b.dataset.l, a = ed.apps[i]; ed.apps[i] = a.includes(l) ? a.filter(x => x !== l) : [...a, l].sort(); b.classList.toggle('on'); b.setAttribute('aria-pressed', String(b.classList.contains('on'))); }
+    };
+    card.querySelectorAll('.trtin').forEach((inp, i, all) => {
+      inp.oninput = () => { ed.names[+inp.dataset.tn - 1] = inp.value; };
+      inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (all[i + 1]) all[i + 1].focus(); else inp.blur(); } };
+    });
   };
+  draw();
 }
 function appDatesCardHtml(t) {
   const L = appLetters(t); if (!L.length) return '';
@@ -1660,7 +1689,7 @@ function viewTrial(t) {
   wireGeoCard(t, () => viewTrial(t));
   wirePhotosCard(t);
   wireAppDates(t);
-  { const te = document.getElementById('trt-edit'); if (te) te.onclick = () => editTrtNames(t); }
+  wireTrtCard(t);
   app.querySelectorAll('[data-sh]').forEach(b => b.onclick = () => shareAssessment(t, t.assessments.find(x => x.id === b.dataset.sh)));
   app.querySelectorAll('[data-lock],[data-unlock]').forEach(b => b.onclick = () => toggleLock(t, t.assessments.find(x => x.id === (b.dataset.lock || b.dataset.unlock)), () => viewTrial(t)));
   app.querySelectorAll('[data-xp]').forEach(b => b.onclick = () => openExport(t, t.assessments.find(x => x.id === b.dataset.xp)));
