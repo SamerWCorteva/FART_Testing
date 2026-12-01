@@ -464,7 +464,7 @@ button, a, .chip, label, input[type=checkbox], select, summary { touch-action:ma
 </div>
 <script>
 'use strict';
-const APP_VERSION = 45;
+const APP_VERSION = 46;
 // keep APP_VERSION in step with VERSION in sw.js
 const cap = s => { s = String(s ?? ''); return s.charAt(0).toUpperCase() + s.slice(1); }; // first letter capital, used for titles and headers
 /* ---------- storage ---------- */
@@ -822,6 +822,35 @@ function trtOfPlot(t, plot) {
 // Applications (A, B, C…): each treatment receives some of them; an assessment date can cover all of them or only some
 const appLetters = t => range(clamp(parseInt(t.apps, 10) || 0, 0, 26)).map(i => String.fromCharCode(64 + i));
 const trtApps = (t, trt) => ((t.trtApps && t.trtApps[trt - 1]) || []).filter(l => appLetters(t).includes(l));
+const appDateOf = (t, L) => ((t.appDates || {})[L]) || ''; // ISO date application L was made
+const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5);
+function daTiming(t, trt, iso) { // e.g. '7DAB': days after this treatment's most recent application on or before the date; before its first one, negative (e.g. '-2DAA')
+  const L = trtApps(t, trt).filter(l => appDateOf(t, l)); if (!L.length || !iso || isUtc(t, trt)) return '';
+  const d = l => daysBetween(appDateOf(t, l), iso), past = L.filter(l => d(l) >= 0).sort((x, y) => d(x) - d(y) || y.localeCompare(x));
+  const l = past.length ? past[0] : L.slice().sort((x, y) => d(y) - d(x))[0];
+  return `${d(l)}DA${l}`;
+}
+function timingSummary(t, iso, a) { // the timings of a date across treatments: '7DAB' when all agree, else '7DAB (T2, T3) · 21DAA (T4)'
+  const ks = range(t.trts).filter(k => !isUtc(t, k) && (!a || !a.types || inScope(t, a, k))), g = new Map();
+  ks.forEach(k => { const tm = daTiming(t, k, iso); if (tm) (g.get(tm) || g.set(tm, []).get(tm)).push(k); });
+  if (!g.size) return '';
+  const all = [...g.values()].flat().length === ks.length;
+  return g.size === 1 && all ? [...g.keys()][0] : [...g.entries()].sort((x, y) => parseInt(x[0], 10) - parseInt(y[0], 10)).map(([tm, k]) => `${tm} (T${k.join(', T')})`).join(' · ');
+}
+function appDatesCardHtml(t) {
+  const L = appLetters(t); if (!L.length) return '';
+  const cal = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+  return `<section class="card" id="ad-card"><h2>Application Dates</h2>
+    <p class="small muted" style="margin:0 0 8px">Each assessment then shows how long after its most recent application every treatment is – e.g. <b>7DAB</b> = 7 days after application B. Shown in all exports and the photo presentation.</p>
+    <div class="grid2">${L.map(l => { const ks = range(t.trts).filter(k => !isUtc(t, k) && trtApps(t, k).includes(l));
+      return `<label class="field" style="margin:0 0 8px"><span>Application ${l} <span class="muted" style="font-weight:400">${ks.length ? `(T${ks.join(', T')})` : '(no treatment)'}</span></span><span class="datewrap"><input data-ad="${l}" inputmode="numeric" maxlength="10" placeholder="DD/MM/YYYY" value="${esc(appDateOf(t, l) ? dmy(appDateOf(t, l)) : '')}" autocomplete="off"><button type="button" class="calbtn" data-adcal="${l}" aria-label="Open calendar for application ${l}">${cal}</button></span></label>`; }).join('')}</div></section>`;
+}
+function wireAppDates(t) {
+  const card = document.getElementById('ad-card'); if (!card) return;
+  const set = (l, iso) => { t.appDates = t.appDates || {}; if (iso) t.appDates[l] = iso; else delete t.appDates[l]; t.updated = Date.now(); save(); viewTrial(t); };
+  card.querySelectorAll('[data-ad]').forEach(inp => inp.onchange = () => { const v = inp.value.trim(); if (!v) return set(inp.dataset.ad, ''); const iso = parseDmy(v); if (!iso) { toast('Type the date as DD/MM/YYYY'); return; } set(inp.dataset.ad, iso); });
+  card.querySelectorAll('[data-adcal]').forEach(b => b.onclick = () => openCalendar(appDateOf(t, b.dataset.adcal) || today(), iso => set(b.dataset.adcal, iso)));
+}
 const isUtc = (t, trt) => !!t.untreated && trt === t.untreated;
 function inScope(t, a, trt) { // is this treatment assessed on this date?
   if (!a || !a.apps || !appLetters(t).length) return true;
@@ -1553,7 +1582,7 @@ function viewTrial(t) {
             <div class="small muted">${[a.assessor, stageText(t, a) ? `BBCH ${stageText(t, a)}` : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
           <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center"><span class="pill ${status[1]}">${status[0]}</span><button class="ibtn" data-cmt="${a.id}" type="button" title="Trial comment" aria-label="Trial comment for this date">${ICON.comment}${a.comment ? '<i class="dotmark"></i>' : ''}</button>${canLock ? `<button class="ibtn" data-${a.locked ? 'unlock' : 'lock'}="${a.id}" title="${a.locked ? 'Locked – tap to unlock' : 'Lock this date'}" aria-label="${a.locked ? 'Unlock this date' : 'Lock this date'}" type="button">${a.locked ? ICON.lock : ICON.unlock}</button>` : ''}</span>
         </div>
-        ${(appLetters(t).length || unsaved || cropsPill(t, a)) ? `<div class="pills" style="margin:0 0 .5rem">${appLetters(t).length ? `<span class="pill">${esc(scopeText(t, a))}</span>` : ''}${cropsPill(t, a)}${unsaved ? '<span class="pill warn">Unsaved Changes</span>' : ''}</div>` : ''}
+        ${(appLetters(t).length || unsaved || cropsPill(t, a)) ? `<div class="pills" style="margin:0 0 .5rem">${appLetters(t).length ? `<span class="pill">${esc(scopeText(t, a))}</span>` : ''}${timingSummary(t, a.date, a) ? `<span class="pill ok">${esc(timingSummary(t, a.date, a))}</span>` : ''}${cropsPill(t, a)}${unsaved ? '<span class="pill warn">Unsaved Changes</span>' : ''}</div>` : ''}
         ${a.types.length ? `<div class="bar"><div style="width:${n ? done / n * 100 : 0}%"></div></div>
           <div class="small muted">${done} of ${n} Plots Complete${miss ? ` · ${miss} Value${miss === 1 ? '' : 's'} Still to Enter` : ''}</div>
           <details class="vlist"><summary>${a.types.length} Assessment${a.types.length === 1 ? '' : 's'}</summary>
@@ -1571,6 +1600,7 @@ function viewTrial(t) {
 
     ${photosCardHtml(t)}
     ${as.some(a => a.comment) ? `<section class="card"><h2>Trial Comments</h2><p class="small muted" style="margin-bottom:6px">By assessment date. These go at the end of the PDF and into Trial Info in the Excel export.</p>${commentCards(t, as)}</section>` : ''}
+    ${appDatesCardHtml(t)}
     <section class="card">
       <h2>Field Layout</h2>
       <p class="small muted">Plot number and treatment for each plot.${t.untreated ? ' <span class="pill" style="background:var(--utc-bg);color:var(--ink)">Untreated = Darker</span>' : ''}</p>
@@ -1599,6 +1629,7 @@ function viewTrial(t) {
   app.querySelectorAll('[data-cmt]').forEach(b => b.onclick = () => openComment(t, t.assessments.find(x => x.id === b.dataset.cmt), () => viewTrial(t)));
   wireGeoCard(t, () => viewTrial(t));
   wirePhotosCard(t);
+  wireAppDates(t);
   app.querySelectorAll('[data-sh]').forEach(b => b.onclick = () => shareAssessment(t, t.assessments.find(x => x.id === b.dataset.sh)));
   app.querySelectorAll('[data-lock],[data-unlock]').forEach(b => b.onclick = () => toggleLock(t, t.assessments.find(x => x.id === (b.dataset.lock || b.dataset.unlock)), () => viewTrial(t)));
   app.querySelectorAll('[data-xp]').forEach(b => b.onclick = () => openExport(t, t.assessments.find(x => x.id === b.dataset.xp)));
@@ -2438,6 +2469,7 @@ function excelFile(t, only) {
         rows.push([null, `${ty.kind === 'weed' ? 'Weed' : 'Pest'} ${ty.target}`, B('Growth stage majority'), ty.stage || null, B('Min'), ty.stageMin || null, B('Max'), ty.stageMax || null, ...(ty.kind === 'weed' ? [B(`Height (${ty.sizeUnit || 'cm'})`), ty.sizeH || null, B(`Width (${ty.sizeUnit || 'cm'})`), ty.sizeW || null] : [])]);
       });
       if (hasApps) rows.push([null, B('Applications assessed'), scopeText(t, a)]);
+      if (timingSummary(t, a.date, a)) rows.push([null, B('Timing (days after application)'), timingSummary(t, a.date, a)]);
       rows.push([null, B('Assessments'), a.types.map(typeLabel).join('; ')]);
     });
     return rows;
@@ -2449,10 +2481,10 @@ function excelFile(t, only) {
     ...cols.map(c => applies(t, c.ty, p.trt, c.a) && setOn(c.a, p.set) ? cell(colVal(c, p.plot)) : null), ...noteCols.map(a => (a.data[p.plot] && a.data[p.plot]._note) || null)]));
 
   // 2. Long format (one row per recorded value, one per subsample — good for pivot tables, R, ARM import)
-  const long = [['Trial', 'Crop', 'Crop code', ...(ms ? ['Crop/Variety'] : []), 'Plot', 'Rep', 'Trt', 'Treatment', 'Untreated', 'Date', 'Assessor', 'Crop BBCH (majority)', 'Crop BBCH min', 'Crop BBCH max', 'Assessment', 'Assessment type', 'Target', 'Target stage (majority)', 'Target stage min', 'Target stage max', 'Weed height', 'Weed width', 'Weed size unit', 'Leaf level', 'Subsample', 'Unit', 'Value', 'Plot note', ...(hasApps ? ['Applications assessed'] : [])].map(B)];
+  const long = [['Trial', 'Crop', 'Crop code', ...(ms ? ['Crop/Variety'] : []), 'Plot', 'Rep', 'Trt', 'Treatment', 'Untreated', 'Date', 'Assessor', 'Crop BBCH (majority)', 'Crop BBCH min', 'Crop BBCH max', 'Assessment', 'Assessment type', 'Target', 'Target stage (majority)', 'Target stage min', 'Target stage max', 'Weed height', 'Weed width', 'Weed size unit', 'Leaf level', 'Subsample', 'Unit', 'Value', 'Plot note', ...(hasApps ? ['Applications assessed', 'Timing'] : [])].map(B)];
   as.forEach(a => ps.forEach(p => expandCols([a]).forEach(c => {
     const ty = c.ty; if (!applies(t, ty, p.trt, a) || !setOn(a, p.set)) return;
-    long.push([t.trialId, cp.name || null, cp.code || null, ...(ms ? [setName(t, p.set)] : []), pn(p.plot), p.rep, p.trt, trtName(t, p.trt) || null, p.trt === t.untreated ? 'Yes' : null, dmy(a.date), a.assessor || null, stageOf(a, p.set || 0).b || null, stageOf(a, p.set || 0).min || null, stageOf(a, p.set || 0).max || null, ty.name, ty.atype || null, ty.target || null, ty.stage || null, ty.stageMin || null, ty.stageMax || null, ty.sizeH || null, ty.sizeW || null, (ty.sizeH || ty.sizeW) ? (ty.sizeUnit || 'cm') : null, ty.leaf || null, c.k === null ? null : c.k + 1, ty.unit || null, cell(colVal(c, p.plot)), (a.data[p.plot] && a.data[p.plot]._note) || null, ...(hasApps ? [scopeText(t, a)] : [])]);
+    long.push([t.trialId, cp.name || null, cp.code || null, ...(ms ? [setName(t, p.set)] : []), pn(p.plot), p.rep, p.trt, trtName(t, p.trt) || null, p.trt === t.untreated ? 'Yes' : null, dmy(a.date), a.assessor || null, stageOf(a, p.set || 0).b || null, stageOf(a, p.set || 0).min || null, stageOf(a, p.set || 0).max || null, ty.name, ty.atype || null, ty.target || null, ty.stage || null, ty.stageMin || null, ty.stageMax || null, ty.sizeH || null, ty.sizeW || null, (ty.sizeH || ty.sizeW) ? (ty.sizeUnit || 'cm') : null, ty.leaf || null, c.k === null ? null : c.k + 1, ty.unit || null, cell(colVal(c, p.plot)), (a.data[p.plot] && a.data[p.plot]._note) || null, ...(hasApps ? [scopeText(t, a), daTiming(t, p.trt, a.date) || null] : [])]);
   })));
 
   // 3. Field layout
@@ -2475,6 +2507,7 @@ function excelFile(t, only) {
     [B('Exported'), new Date().toLocaleString('en-GB')], [B('NA'), 'Plot not assessed'], [], [B('Trt'), B('Treatment name'), ...(hasApps ? [B('Applications')] : [])], ...range(t.trts).map(k => [k, trtName(t, k) || null, ...(hasApps ? [trtApps(t, k).join(', ') || null] : [])]),
     [], [B('Date'), B('Assessor'), B('Crop BBCH (majority)'), B('BBCH min'), B('BBCH max'), B('Assessment types'), B('Plots complete'), B('Notes'), ...(hasApps ? [B('Applications assessed')] : [])],
     ...as.map(a => [dmy(a.date), a.assessor || null, ...(ms ? [stageText(t, a) || null, null, null] : [a.cropBBCH || null, a.cropBBCHMin || null, a.cropBBCHMax || null]), a.types.map(typeLabel).join('; '), `${countDone(t, a)} / ${nPlots(t, a)}`, a.notes || null, ...(hasApps ? [scopeText(t, a)] : [])])];
+  if (hasApps && appLetters(t).some(l => appDateOf(t, l))) info.push([], [B('Application dates')], [B('Application'), B('Date'), B('Treatments')], ...appLetters(t).map(l => [l, appDateOf(t, l) ? dmy(appDateOf(t, l)) : null, range(t.trts).filter(k => !isUtc(t, k) && trtApps(t, k).includes(l)).map(k => 'T' + k).join(', ') || null]));
   if (as.some(a => a.comment)) info.push([], [B('Trial comments (by assessment date)')], [B('Date'), B('Comment')], ...as.filter(a => a.comment).map(a => [dmy(a.date), a.comment]));
   if (as.some(a => (a.unlockLog || []).length)) info.push([], [B('Data changes after unlocking')], [B('Date'), B('Unlocked'), B('By'), B('Locked again'), B('Reason for change')], ...as.flatMap(a => (a.unlockLog || []).map(l => [dmy(a.date), dtTxt(l.ts), l.who || null, l.relocked ? dtTxt(l.relocked) : 'Not locked again', l.reason])));
   if (geoLabelled(t).length) info.push([], [B('Trial corner coordinates (WGS84, decimal degrees)')], [B('Corner'), B('Latitude'), B('Longitude'), B('GPS accuracy (m)')], ...geoLabelled(t).map(c => [CORNER_NAME[c.lab] ? `${CORNER_NAME[c.lab]} (${c.n})` : c.n, +fmtCoord(c.lat), +fmtCoord(c.lon), c.acc ? Math.round(c.acc) : null]), [B('Accuracy'), GEO_NOTE]);
@@ -2557,7 +2590,7 @@ function pdfFile(t, list) {
     { s: `${t.trialId} – Assessment ${dmy(a.date)}`, size: 11, bold: true },
     { s: [t.type, cropTxt, repsTxt].filter(Boolean).join('  ·  '), size: 8 },
     ...geoHdr,
-    { s: `Assessor: ${a.assessor || '–'}    Crop growth stage (BBCH): ${multiSet(t) ? stageText(t, a) : rng(a.cropBBCH || '–', a.cropBBCHMin, a.cropBBCHMax)}${appLetters(t).length ? '    Applications assessed: ' + scopeText(t, a) : ''}${a.notes ? '    Notes: ' + a.notes : ''}`, size: 8 },
+    { s: `Assessor: ${a.assessor || '–'}    Crop growth stage (BBCH): ${multiSet(t) ? stageText(t, a) : rng(a.cropBBCH || '–', a.cropBBCHMin, a.cropBBCHMax)}${appLetters(t).length ? '    Applications assessed: ' + scopeText(t, a) : ''}${timingSummary(t, a.date, a) ? '    Timing: ' + timingSummary(t, a.date, a) : ''}${a.notes ? '    Notes: ' + a.notes : ''}`, size: 8 },
     ...wrapText('Assessments: ' + a.types.map(assessDesc).join('  •  '), W - 2 * M, 7, 4).map(s => ({ s, size: 7 })),
   ];
   sorted.forEach(a => {
@@ -3996,7 +4029,7 @@ async function buildPhotoPptx(t, date, rs, progress) {
       const paras = [`<a:p><a:r>${rpr}<a:t>${xmlEsc(t.trialId)}</a:t></a:r></a:p>`, ...[crops, pests].filter(Boolean).map(l => `<a:p><a:r>${small}<a:t>${xmlEsc(l)}</a:t></a:r></a:p>`)].join('');
       x = x.replace(sp, sp.replace(/(<p:txBody>[\s\S]*?(?:<a:lstStyle\/>|<\/a:lstStyle>))[\s\S]*<\/p:txBody>/, `$1${paras}</p:txBody>`)); }
     x = setText(x, spOf(x, /<a:t>Date Taken<\/a:t>/), ['', dateTaken]);
-    x = setText(x, spOf(x, /type="subTitle"/), [operator]);
+    { const tm = timingSummary(t, date, as[0]); x = setText(x, spOf(x, /type="subTitle"/), [[operator, tm].filter(Boolean).join('  ·  ')]); }
     slides.push({ xml: x, rels: txt('ppt/slides/_rels/slide1.xml.rels') }); }
   // 2. one slide per plot (more than 4 photos: continued on the next slide)
   const groups = []; rs.forEach(r => { const g = groups[groups.length - 1]; if (g && g.plot === r.plot && g.items.length < 4) g.items.push(r); else groups.push({ plot: r.plot, items: [r] }); });
@@ -4006,7 +4039,7 @@ async function buildPhotoPptx(t, date, rs, progress) {
     let x = noIds(txt(`ppt/slides/${L.src}.xml`)), rels = [];
     const title = `${t.trialId} · Plot ${pn(r0.plot)} · Trt ${r0.trt}${trtName(t, r0.trt) ? ' – ' + trtName(t, r0.trt) : ''}${multiSet(t) ? ' · ' + cropSetName(t, r0.set) : ''}`;
     x = setText(x, spOf(x, /<a:t>Trial Number \+ Plot \+ <\/a:t>/), [title]);
-    x = setText(x, spOf(x, /<a:t>Date Taken ?<\/a:t>/), [`${dmy(isoDay(r0.ts))} · Rep ${r0.rep}`]);
+    x = setText(x, spOf(x, /<a:t>Date Taken ?<\/a:t>/), [[dmy(isoDay(r0.ts)), `Rep ${r0.rep}`, daTiming(t, r0.trt, date)].filter(Boolean).join(' · ')]);
     for (let i = 0; i < g.items.length; i++) {
       const r = g.items[i], im = await pptxPhoto(r.blob, 1600); done++; if (progress) progress(done, rs.length);
       const sp = spOf(x, new RegExp(`<p:ph[^>]*idx="${L.pics[i]}"`)), id = (sp && (sp.match(/<p:cNvPr id="(\d+)"/) || [])[1]) || String(100 + i);
