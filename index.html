@@ -295,6 +295,16 @@ body.locked { overflow:hidden; }
 .pbcam i { font-style:normal; font-size:.7rem; font-weight:800; margin-left:2px; color:var(--accent); }
 .pbcam.has { opacity:1; border-color:var(--accent); }
 .phhead { font-size:.78rem; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:0 0 2px; }
+.trttable { width:100%; border-collapse:collapse; font-size:.92rem; }
+.trttable th { font-size:.75rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:700; padding:.45rem .6rem; border-bottom:2px solid var(--line); text-align:center; white-space:nowrap; }
+.trttable td { padding:.5rem .6rem; border-bottom:1px solid var(--line); text-align:center; }
+.trttable .l { text-align:left; width:100%; }
+.trttable tbody tr:nth-child(even) td { background:var(--bg); }
+.trttable tr.utc td { background:var(--utc-bg); }
+.trttable tbody tr:last-child td { border-bottom:0; }
+.trttable .appl { display:inline-block; min-width:1.5rem; padding:.05rem .35rem; margin:1px 2px; border-radius:6px; background:var(--accent-soft); color:var(--accent); font-weight:800; font-size:.8rem; }
+.trtedit { opacity:.6; padding:.15rem .6rem; min-height:30px; font-size:.82rem; border-color:transparent; background:transparent; color:var(--accent); }
+.trtedit:hover, .trtedit:focus-visible { opacity:1; border-color:var(--line); }
 .beta { display:inline-block; vertical-align:middle; font-size:.62rem; font-weight:800; letter-spacing:.08em; line-height:1; padding:.25rem .45rem; border-radius:6px; background:#ffd400; color:#1a1a1a; }
 .phgal { position:fixed; inset:0; z-index:60; background:var(--bg); display:flex; flex-direction:column; }
 .phgal > .top { flex:none; position:static; padding-top:calc(.7rem + env(safe-area-inset-top)); }
@@ -464,7 +474,7 @@ button, a, .chip, label, input[type=checkbox], select, summary { touch-action:ma
 </div>
 <script>
 'use strict';
-const APP_VERSION = 46;
+const APP_VERSION = 47;
 // keep APP_VERSION in step with VERSION in sw.js
 const cap = s => { s = String(s ?? ''); return s.charAt(0).toUpperCase() + s.slice(1); }; // first letter capital, used for titles and headers
 /* ---------- storage ---------- */
@@ -837,13 +847,33 @@ function timingSummary(t, iso, a) { // the timings of a date across treatments: 
   const all = [...g.values()].flat().length === ks.length;
   return g.size === 1 && all ? [...g.keys()][0] : [...g.entries()].sort((x, y) => parseInt(x[0], 10) - parseInt(y[0], 10)).map(([tm, k]) => `${tm} (T${k.join(', T')})`).join(' · ');
 }
+function trtTableHtml(t) { // the treatments as a table: number, name, applications; a quiet Edit button to type the names
+  const L = appLetters(t);
+  return `<section class="card" id="trt-card"><div class="arow"><h2 style="margin:0">Treatments</h2><button type="button" class="small trtedit" id="trt-edit">✎ Edit</button></div>
+    <div class="scroll" style="margin-top:10px"><table class="trttable"><thead><tr><th>Trt</th><th class="l">Treatment</th>${L.length ? '<th>Applications</th>' : ''}</tr></thead><tbody>
+      ${range(t.trts).map(k => `<tr class="${isUtc(t, k) ? 'utc' : ''}"><td><b>${k}</b></td><td class="l">${trtName(t, k) ? esc(trtName(t, k)) : '<span class="muted">—</span>'}${isUtc(t, k) ? ' <span class="pill" style="font-size:.7rem">UTC</span>' : ''}</td>${L.length ? `<td>${isUtc(t, k) ? '<span class="muted">–</span>' : trtApps(t, k).length ? trtApps(t, k).map(l => `<span class="appl">${l}</span>`).join('') : '<span class="muted small">None</span>'}</td>` : ''}</tr>`).join('')}
+    </tbody></table></div></section>`;
+}
+function editTrtNames(t) {
+  const ov = document.createElement('div'); ov.className = 'modal cmt-ov';
+  ov.innerHTML = `<div class="sheet cmt" role="dialog" aria-label="Treatment names"><h3 style="margin:0 0 8px">Treatment Names</h3>
+    <div style="max-height:60vh;overflow-y:auto">${range(t.trts).map(k => `<label class="field" style="margin:0 0 8px"><span>Trt ${k}${isUtc(t, k) ? ' <span class="muted" style="font-weight:400">(untreated)</span>' : ''}</span><input data-tn="${k}" value="${esc(trtName(t, k))}" placeholder="Name (optional)" autocomplete="off"></label>`).join('')}</div>
+    <div class="cal-foot"><button type="button" class="small" data-x="1">Cancel</button><button type="button" class="primary" data-ok="1">Save</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.onclick = e => {
+    if (e.target === ov) return ov.remove();
+    const b = e.target.closest && e.target.closest('button'); if (!b) return;
+    if (b.dataset.x) return ov.remove();
+    if (b.dataset.ok) { const n = range(t.trts).map(k => ov.querySelector(`[data-tn="${k}"]`).value.trim()); t.trtNames = n; t.updated = Date.now(); save(); ov.remove(); toast('Treatment names saved'); viewTrial(t); }
+  };
+}
 function appDatesCardHtml(t) {
   const L = appLetters(t); if (!L.length) return '';
   const cal = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
   return `<section class="card" id="ad-card"><h2>Application Dates</h2>
-    <p class="small muted" style="margin:0 0 8px">Each assessment then shows how long after its most recent application every treatment is – e.g. <b>7DAB</b> = 7 days after application B. Shown in all exports and the photo presentation.</p>
-    <div class="grid2">${L.map(l => { const ks = range(t.trts).filter(k => !isUtc(t, k) && trtApps(t, k).includes(l));
-      return `<label class="field" style="margin:0 0 8px"><span>Application ${l} <span class="muted" style="font-weight:400">${ks.length ? `(T${ks.join(', T')})` : '(no treatment)'}</span></span><span class="datewrap"><input data-ad="${l}" inputmode="numeric" maxlength="10" placeholder="DD/MM/YYYY" value="${esc(appDateOf(t, l) ? dmy(appDateOf(t, l)) : '')}" autocomplete="off"><button type="button" class="calbtn" data-adcal="${l}" aria-label="Open calendar for application ${l}">${cal}</button></span></label>`; }).join('')}</div></section>`;
+    <p class="small muted" style="margin:0 0 8px">Each assessment then shows how long after its most recent application every treatment is – e.g. <b>7DAB</b> = 7 days after application B. Which treatments get each application is in the Treatments table. Shown in all exports and the photo presentation.</p>
+    <div class="grid2">${L.map(l => {
+      return `<label class="field" style="margin:0 0 8px"><span>Application ${l}</span><span class="datewrap"><input data-ad="${l}" inputmode="numeric" maxlength="10" placeholder="DD/MM/YYYY" value="${esc(appDateOf(t, l) ? dmy(appDateOf(t, l)) : '')}" autocomplete="off"><button type="button" class="calbtn" data-adcal="${l}" aria-label="Open calendar for application ${l}">${cal}</button></span></label>`; }).join('')}</div></section>`;
 }
 function wireAppDates(t) {
   const card = document.getElementById('ad-card'); if (!card) return;
@@ -1600,15 +1630,15 @@ function viewTrial(t) {
 
     ${photosCardHtml(t)}
     ${as.some(a => a.comment) ? `<section class="card"><h2>Trial Comments</h2><p class="small muted" style="margin-bottom:6px">By assessment date. These go at the end of the PDF and into Trial Info in the Excel export.</p>${commentCards(t, as)}</section>` : ''}
-    ${appDatesCardHtml(t)}
     <section class="card">
       <h2>Field Layout</h2>
       <p class="small muted">Plot number and treatment for each plot.${t.untreated ? ' <span class="pill" style="background:var(--utc-bg);color:var(--ink)">Untreated = Darker</span>' : ''}</p>
       ${layoutSets(t).slice().reverse().map(st => `${st.name ? `<div class="setname">${esc(st.name)}</div>` : ''}<div class="scroll"><table class="map"><tbody>
         ${st.rows.map(row => `<tr>${row.label ? `<th class="l">${row.label}</th>` : ''}${row.cells.map(c => c.trt ? `<td><span class="pc ${c.trt === t.untreated ? 'utc' : ''} ${isCustom(t) ? repClass(c.rep) : ''}"><b>${c.plot}</b><span>T${c.trt}${isCustom(t) ? '' : (c.trt === t.untreated ? ' · UTC' : '')}</span></span></td>` : `<td><span class="pc buf"><b>${c.plot}</b><span>Buffer</span></span></td>`).join('')}</tr>`).reverse().join('')}
       </tbody></table></div>${isCustom(t) ? `<div class="replegend">${[...new Set(st.rows.flatMap(r => r.cells.filter(c => c.trt).map(c => c.rep)))].sort((x, y) => x - y).map(rp => `<span class="rl ${repClass(rp)}">Rep ${rp}</span>`).join('')}</div>` : ''}`).join('')}
-      ${(t.trtNames.some(Boolean) || appLetters(t).length) ? `<p class="small" style="margin-top:12px">${range(t.trts).map(k => `<b>T${k}</b> ${esc(trtName(t, k) || '—')}${k === t.untreated ? ' (UTC)' : ''}${appLetters(t).length && k !== t.untreated ? ` <span class="muted">[${esc(trtApps(t, k).join(', ') || 'No Application')}]</span>` : ''}`).join(' · ')}</p>` : ''}
     </section>
+    ${trtTableHtml(t)}
+    ${appDatesCardHtml(t)}
     <section class="card" id="geo-card">${geoCardHtml(t)}</section>
     <div class="card subtle" style="padding:12px;margin:16px 0 0">
       ${db.sections.length ? `<label class="field" style="margin:0;max-width:340px"><span>Home Page Section</span><select id="sec-sel">${secOpts(t.section)}</select></label>
@@ -1630,6 +1660,7 @@ function viewTrial(t) {
   wireGeoCard(t, () => viewTrial(t));
   wirePhotosCard(t);
   wireAppDates(t);
+  { const te = document.getElementById('trt-edit'); if (te) te.onclick = () => editTrtNames(t); }
   app.querySelectorAll('[data-sh]').forEach(b => b.onclick = () => shareAssessment(t, t.assessments.find(x => x.id === b.dataset.sh)));
   app.querySelectorAll('[data-lock],[data-unlock]').forEach(b => b.onclick = () => toggleLock(t, t.assessments.find(x => x.id === (b.dataset.lock || b.dataset.unlock)), () => viewTrial(t)));
   app.querySelectorAll('[data-xp]').forEach(b => b.onclick = () => openExport(t, t.assessments.find(x => x.id === b.dataset.xp)));
