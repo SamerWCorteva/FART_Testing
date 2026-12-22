@@ -315,6 +315,9 @@ body.locked { overflow:hidden; }
 .apptog:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .trtedit { opacity:.6; padding:.15rem .6rem; min-height:30px; font-size:.82rem; border-color:transparent; background:transparent; color:var(--accent); }
 .trtedit:hover, .trtedit:focus-visible { opacity:1; border-color:var(--line); }
+.tlpick { max-height:45vh; overflow-y:auto; border:1px solid var(--line); border-radius:10px; padding:4px 10px; margin:0 0 12px; }
+.tlpick .chk { display:flex; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); margin:0; }
+.tlpick .chk:last-child { border-bottom:0; }
 .beta { display:inline-block; vertical-align:middle; font-size:.62rem; font-weight:800; letter-spacing:.08em; line-height:1; padding:.25rem .45rem; border-radius:6px; background:#ffd400; color:#1a1a1a; }
 .phgal { position:fixed; inset:0; z-index:60; background:var(--bg); display:flex; flex-direction:column; }
 .phgal > .top { flex:none; position:static; padding-top:calc(.7rem + env(safe-area-inset-top)); }
@@ -484,7 +487,7 @@ button, a, .chip, label, input[type=checkbox], select, summary { touch-action:ma
 </div>
 <script>
 'use strict';
-const APP_VERSION = 48;
+const APP_VERSION = 50;
 // keep APP_VERSION in step with VERSION in sw.js
 const cap = s => { s = String(s ?? ''); return s.charAt(0).toUpperCase() + s.slice(1); }; // first letter capital, used for titles and headers
 /* ---------- storage ---------- */
@@ -1079,6 +1082,9 @@ function viewHome() {
       <p id="offline-status" class="small"></p>
       <p id="app-ver" class="small muted"></p>
       <div class="actions" style="margin-top:0"><button id="chk-upd" class="small" type="button">Check for Updates</button><span id="upd-msg" class="small muted"></span></div>
+      <h3>Trials &amp; Locations</h3>
+      <p class="small muted">Export your trials with their locations, corners and parking for other apps, e.g. irrigation planning.</p>
+      <div class="actions" style="margin-top:0"><button id="tl-export" type="button">Export Trials &amp; Locations…</button></div>
       <h3>Backup &amp; Move Between Devices</h3>
       <p class="small muted">All data is saved in this browser on this device. Export a backup regularly, and use Restore to load it on another device.</p>
       <label class="chk small" style="margin-bottom:12px"><input type="checkbox" id="contrast" ${db.settings.contrast ? 'checked' : ''}> ☀ Sunlight Mode (high contrast, easier to read outdoors)</label>
@@ -1121,6 +1127,7 @@ function viewHome() {
   document.getElementById('sig-btn').onclick = () => openSignaturePad(() => viewHome());
   document.getElementById('arrowbar').onchange = e => { db.settings.arrowBar = e.target.checked; save(); };
   document.getElementById('backup').onclick = () => { doBackup(); viewHome(); };
+  document.getElementById('tl-export').onclick = openTrialsLocExport;
   const bk = document.getElementById('bk-now'); if (bk) bk.onclick = () => { doBackup(); viewHome(); };
   document.getElementById('contrast').onchange = e => { db.settings.contrast = e.target.checked; applyContrast(); save(); };
   app.querySelectorAll('input.import-share').forEach(inp => inp.onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importShared(f); });
@@ -4270,6 +4277,144 @@ function openExport(t, a) {
     } catch (err) { alert('Sorry, the export failed: ' + err.message); }
   };
 }
+/* ---------- trials & locations export: for other apps (e.g. irrigation) – JSON, CSV, GeoJSON and KML in one ZIP ---------- */
+function trialLocRecord(t) {
+  const L = t.loc || {}, cp = cropParts(t), cs = geoLabelled(t), pk = geoParking(t), ll = geoLL(t), r6 = n => Math.round(n * 1e6) / 1e6;
+  const four = cs.length === 4, pt = c => ({ lat: r6(c.lat), lon: r6(c.lon), accuracyM: c.acc ? Math.round(c.acc) : null });
+  const cen = cs.length ? { lat: r6(cs.reduce((s, c) => s + c.lat, 0) / cs.length), lon: r6(cs.reduce((s, c) => s + c.lon, 0) / cs.length) } : pk ? { lat: r6(pk.lat), lon: r6(pk.lon) } : null;
+  const num = v => { const n = parseFloat(String(v || '').replace(',', '.')); return isFinite(n) ? n : null; };
+  return {
+    id: t.id, trialId: t.trialId, protocol: L.protocol || autoProtocol(t.trialId), description: t.desc || '', trialType: t.type || '',
+    crop: cp.name || '', cropCode: cp.code || '', cropsVarieties: multiSet(t) ? t.sets.map((_, i) => cropSetName(t, i)) : [],
+    reps: t.reps, treatments: t.trts, plots: plotCount(t), plotLengthM: num(t.plotL), plotWidthM: num(t.plotW),
+    archived: !!t.archived,
+    location: { name: L.locationName || '', cooperator: L.cooperator || '', postcode: L.postcode || '', city: L.city || '', county: L.county || '', country: L.country || '',
+      osGridRef: ll ? osGridRef(ll.lat, ll.lon) : '', what3wordsTrial: L.w3wTrial || '', what3wordsParking: L.w3wParking || '', directions: L.directions || '' },
+    centre: cen, // middle of the trial (average of its corners); the parking / gate if no corners were recorded
+    corners: cs.map(c => ({ label: four ? c.lab : String(c.n), name: four ? CORNER_NAME[c.lab] : `Corner ${c.n}`, ...pt(c) })), // LL, UL, UR, LR once all four are in
+    outline: geoPts(t).map(c => [r6(c.lat), r6(c.lon)]), // the corners in walking order = the way round the trial, [lat, lon] (as the Irrigation app reads it)
+    parking: pk ? pt(pk) : null,
+    areaM2: four ? Math.round(areaM2(cs)) : null,
+    treatmentList: range(t.trts).map(k => ({ trt: k, name: trtName(t, k), untreated: isUtc(t, k), applications: isUtc(t, k) ? [] : trtApps(t, k) })),
+    applications: appLetters(t).map(l => ({ letter: l, date: appDateOf(t, l) || null })),
+    assessmentDates: [...new Set(t.assessments.map(a => a.date).filter(Boolean))].sort(),
+    updated: new Date(t.updated || t.created || Date.now()).toISOString(),
+  };
+}
+function trialsLocFiles(list) { // the files of the export, each { name, text }
+  const recs = list.map(trialLocRecord), now = new Date();
+  const json = { format: 'fart-trials-locations', version: 1, app: 'FART – Field Assessment Recording Tool', appVersion: APP_VERSION, exportedAt: now.toISOString(),
+    coordinates: 'WGS84 decimal degrees (phone GPS)', count: recs.length, trials: recs };
+  const cell = v => { const s = v == null ? '' : String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const cn = (r, l) => r.corners.find(c => c.label === l) || {};
+  const head = ['Trial ID', 'Protocol', 'Description', 'Trial type', 'Crop', 'Crop code', 'Crops / varieties', 'Reps', 'Treatments', 'Plots', 'Plot length (m)', 'Plot width (m)',
+    'Location name', 'Co-operator', 'Postcode', 'City', 'County', 'Country', 'OS grid ref', 'What3Words trial', 'What3Words parking',
+    'Centre lat', 'Centre lon', 'LL lat', 'LL lon', 'UL lat', 'UL lon', 'UR lat', 'UR lon', 'LR lat', 'LR lon', 'Corners recorded', 'Parking lat', 'Parking lon', 'Area (m²)',
+    'Application dates', 'Assessment dates', 'Archived', 'Directions', 'FART id'];
+  const rows = recs.map(r => [r.trialId, r.protocol, r.description, r.trialType, r.crop, r.cropCode, r.cropsVarieties.join('; '), r.reps, r.treatments, r.plots, r.plotLengthM, r.plotWidthM,
+    r.location.name, r.location.cooperator, r.location.postcode, r.location.city, r.location.county, r.location.country, r.location.osGridRef, r.location.what3wordsTrial, r.location.what3wordsParking,
+    r.centre && r.centre.lat, r.centre && r.centre.lon, cn(r, 'LL').lat, cn(r, 'LL').lon, cn(r, 'UL').lat, cn(r, 'UL').lon, cn(r, 'UR').lat, cn(r, 'UR').lon, cn(r, 'LR').lat, cn(r, 'LR').lon,
+    r.corners.length, r.parking && r.parking.lat, r.parking && r.parking.lon, r.areaM2,
+    r.applications.map(a => `${a.letter}=${a.date ? dmy(a.date) : ''}`).join('; '), r.assessmentDates.map(dmy).join('; '), r.archived ? 'Yes' : '', r.location.directions, r.id]);
+  const csv = '\ufeff' + [head, ...rows].map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
+  const props = r => ({ trialId: r.trialId, protocol: r.protocol, crop: r.crop, cropCode: r.cropCode, description: r.description, locationName: r.location.name, postcode: r.location.postcode,
+    osGridRef: r.location.osGridRef, plots: r.plots, areaM2: r.areaM2, archived: r.archived, fartId: r.id });
+  const feats = [];
+  recs.forEach(r => {
+    const ring = r.outline.map(([la, lo]) => [lo, la]); // GeoJSON wants [lon, lat]
+    if (ring.length >= 3) feats.push({ type: 'Feature', properties: { ...props(r), kind: 'trial' }, geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] } });
+    else if (r.centre) feats.push({ type: 'Feature', properties: { ...props(r), kind: 'trial' }, geometry: { type: 'Point', coordinates: [r.centre.lon, r.centre.lat] } });
+    if (r.parking) feats.push({ type: 'Feature', properties: { trialId: r.trialId, kind: 'parking', what3words: r.location.what3wordsParking, fartId: r.id }, geometry: { type: 'Point', coordinates: [r.parking.lon, r.parking.lat] } });
+  });
+  const geo = { type: 'FeatureCollection', name: 'FART trials', features: feats };
+  const x = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>FART trials ${x(dmy(today()))}</name>
+<Style id="trial"><LineStyle><color>ff00d4ff</color><width>3</width></LineStyle><PolyStyle><color>4000d4ff</color></PolyStyle></Style>
+${recs.map(r => { const desc = [r.protocol && `Protocol ${r.protocol}`, r.crop, r.location.name, r.location.postcode, r.location.osGridRef && `OS ${r.location.osGridRef}`, r.areaM2 && `${r.areaM2} m²`].filter(Boolean).join(' · ');
+  const shape = r.outline.length >= 3 ? `<Polygon><outerBoundaryIs><LinearRing><coordinates>${[...r.outline, r.outline[0]].map(([la, lo]) => `${lo},${la}`).join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon>`
+    : r.centre ? `<Point><coordinates>${r.centre.lon},${r.centre.lat}</coordinates></Point>` : '';
+  return (shape ? `<Placemark><name>${x(r.trialId)}</name><description>${x(desc)}</description><styleUrl>#trial</styleUrl>${shape}</Placemark>` : '')
+    + (r.parking ? `<Placemark><name>${x(r.trialId)} – Parking / Gate</name><Point><coordinates>${r.parking.lon},${r.parking.lat}</coordinates></Point></Placemark>` : ''); }).join('\n')}
+</Document></kml>\n`;
+  const readme = `FART – Trials & Locations export
+Exported ${now.toLocaleString('en-GB')} · ${recs.length} trial${recs.length === 1 ? '' : 's'} · FART version ${APP_VERSION}
+
+Files
+  trials_locations.json     everything, one entry per trial (best for importing into another app)
+  trials_locations.csv      one row per trial, for spreadsheets
+  trials_locations.geojson  trial outlines (polygons) and parking points, for mapping apps
+  trials_locations.kml      the same for Google Earth / Google My Maps
+
+Coordinates are WGS84 decimal degrees from the phone's GPS; accuracyM is the GPS's own
+estimate when each point was recorded. "outline" is [latitude, longitude]; GeoJSON uses [longitude, latitude].
+
+JSON layout: { format: "fart-trials-locations", version: 1, exportedAt, count, trials: [ ... ] }
+Each trial:
+  id                 FART's own id for the trial (stays the same between exports – use it to match updates)
+  trialId, protocol, description, trialType, crop, cropCode, cropsVarieties[]
+  reps, treatments, plots, plotLengthM, plotWidthM
+  archived           true if the trial is archived in FART
+  location           { name, cooperator, postcode, city, county, country, osGridRef,
+                       what3wordsTrial, what3wordsParking, directions }
+  centre             { lat, lon }  middle of the trial (or the parking / gate if no corners)
+  corners[]          { label: LL|UL|UR|LR (or 1-4 before all four are in), name, lat, lon, accuracyM }
+  outline[]          [lat, lon] corners in walking order (the way round the trial) – read by the Irrigation app
+  parking            { lat, lon, accuracyM } or null
+  areaM2             trial area from the four corners, or null
+  treatmentList[]    { trt, name, untreated, applications[] }
+  applications[]     { letter, date (YYYY-MM-DD or null) }
+  assessmentDates[]  YYYY-MM-DD
+  updated            last change in FART (ISO date-time)
+`;
+  return [{ name: 'trials_locations.json', text: JSON.stringify(json, null, 2) }, { name: 'trials_locations.csv', text: csv },
+    { name: 'trials_locations.geojson', text: JSON.stringify(geo) }, { name: 'trials_locations.kml', text: kml }, { name: 'README.txt', text: readme }];
+}
+function openTrialsLocExport() { // choose the trials, then a ZIP to share
+  const all = db.trials.slice().sort((a, b) => !!a.archived - !!b.archived || a.trialId.localeCompare(b.trialId));
+  if (!all.length) { toast('No trials yet'); return; }
+  const sel = new Set(all.filter(t => !t.archived).map(t => t.id));
+  let fmt = db.settings.tlFormat === 'zip' ? 'zip' : 'json';
+  const ov = document.createElement('div'); ov.className = 'modal cmt-ov';
+  const has = t => geoPts(t).length || geoParking(t);
+  const draw = () => {
+    ov.innerHTML = `<div class="sheet cmt" role="dialog" aria-label="Export trials and locations"><h3 style="margin:0 0 2px">Export Trials &amp; Locations</h3>
+      <p class="small muted" style="margin:0 0 8px">Trial details, location, corners and parking, for other apps.</p>
+      <div class="seg mini" style="margin:0 0 4px"><button type="button" data-fmt="json" class="${fmt === 'json' ? 'on' : ''}">For Irrigation App</button><button type="button" data-fmt="zip" class="${fmt === 'zip' ? 'on' : ''}">All Formats</button></div>
+      <p class="small muted" style="margin:0 0 10px">${fmt === 'json' ? 'One .json file – pick it in the Irrigation app under <b>Import Trials from FART</b>.' : 'A ZIP with JSON, CSV (spreadsheet), GeoJSON and KML (maps / Google Earth) and a README.'}</p>
+      <div class="actions" style="margin:0 0 6px"><button type="button" class="small" data-all="1">All</button><button type="button" class="small" data-none="1">None</button></div>
+      <div class="tlpick">${all.map(t => `<label class="chk small"><input type="checkbox" data-tl="${t.id}" ${sel.has(t.id) ? 'checked' : ''}> <b>${esc(t.trialId)}</b>${t.archived ? ' <span class="pill warn" style="font-size:.68rem">Archived</span>' : ''} <span class="muted">${has(t) ? `· ${geoPts(t).length} corner${geoPts(t).length === 1 ? '' : 's'}${geoParking(t) ? ' + parking' : ''}` : '· no location yet'}</span></label>`).join('')}</div>
+      <p class="small" id="tl-warn" style="margin:0 0 10px"></p>
+      <div class="cal-foot"><button type="button" class="small" data-x="1">Cancel</button><button type="button" class="primary" data-go="1" ${sel.size ? '' : 'disabled'}>Export ${sel.size} Trial${sel.size === 1 ? '' : 's'}</button></div></div>`;
+    warn();
+  };
+  const warn = () => { // the Irrigation app needs an outline: at least 3 corners
+    const el = ov.querySelector('#tl-warn'); if (!el) return;
+    const no = all.filter(t => sel.has(t.id) && geoPts(t).length < 3);
+    el.innerHTML = fmt === 'json' && no.length ? `⚠ ${no.length === 1 ? `<b>${esc(no[0].trialId)}</b> has` : `<b>${no.length} trials</b> have`} fewer than 3 corners, so the Irrigation app will skip ${no.length === 1 ? 'it' : 'them'}. Walk the trial in FART first.` : '';
+  };
+  draw(); document.body.appendChild(ov);
+  ov.onchange = e => { const id = e.target.dataset && e.target.dataset.tl; if (!id) return; e.target.checked ? sel.add(id) : sel.delete(id); const g = ov.querySelector('[data-go]'); g.disabled = !sel.size; g.textContent = `Export ${sel.size} Trial${sel.size === 1 ? '' : 's'}`; warn(); };
+  ov.onclick = e => {
+    if (e.target === ov) return ov.remove();
+    const b = e.target.closest && e.target.closest('button'); if (!b) return;
+    if (b.dataset.x) return ov.remove();
+    if (b.dataset.fmt) { fmt = b.dataset.fmt; db.settings.tlFormat = fmt; persistQuiet(); draw(); }
+    else if (b.dataset.all) { all.forEach(t => sel.add(t.id)); draw(); }
+    else if (b.dataset.none) { sel.clear(); draw(); }
+    else if (b.dataset.go) {
+      const list = all.filter(t => sel.has(t.id)), te = new TextEncoder(), stamp = dmy(today()).replace(/\//g, '-');
+      if (fmt === 'json') { // one file the Irrigation app can open directly
+        const f = trialsLocFiles(list)[0]; ov.remove();
+        offerFile(new Blob([f.text], { type: 'application/json' }), `FART_Trials_${stamp}.json`, `${list.length} trial${list.length === 1 ? '' : 's'} · for the Irrigation app`); return;
+      }
+      const files = trialsLocFiles(list).map(f => { const u = te.encode(f.text); return { name: f.name, blob: new Blob([u]), crc: crc32(u), size: u.length, ts: Date.now() }; });
+      const zip = zipOfBlobs(files), name = `FART_Trials_Locations_${dmy(today()).replace(/\//g, '-')}.zip`;
+      ov.remove();
+      offerFile(zip, name, `${list.length} trial${list.length === 1 ? '' : 's'} · JSON, CSV, GeoJSON, KML`);
+    }
+  };
+}
+
 function offerFile(blob, name, info) { // a file that took a while to make: Share opens the share menu with a fresh tap (phones only allow it straight after a tap)
   const coarse = matchMedia('(pointer:coarse)').matches; let canShare = false, file = null;
   try { file = new File([blob], name, { type: blob.type || 'application/octet-stream' }); canShare = coarse && !!navigator.canShare && navigator.canShare({ files: [file] }); } catch (e) {}
